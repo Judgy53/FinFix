@@ -1,5 +1,7 @@
 using BepInEx;
+using MonoMod.RuntimeDetour;
 using R2API;
+using System;
 
 namespace FinFix
 {
@@ -28,13 +30,33 @@ namespace FinFix
 
             On.RoR2.HealthComponent.TakeDamageProcess += RememberStacksBeforeDamageCalc;
             On.RoR2.KnockbackFinUtil.ModifyDamageInfo += PreventExponentialDamageMult;
+
+            // The game calculates the damage multiplier here since v1.5.1, MMHOOK doesn't have this method yet
+            new Hook(typeof(RoR2.KnockbackFinUtil).GetMethod("CalculatePostDamageModifer"),
+                new Func<Func<RoR2.CharacterBody, float>, RoR2.CharacterBody, float>(UseStacksBeforeDamageCalc));
         }
 
         private void RememberStacksBeforeDamageCalc(On.RoR2.HealthComponent.orig_TakeDamageProcess orig, RoR2.HealthComponent self, RoR2.DamageInfo damageInfo)
         {
+            var outerJuggleStacksBefore = _juggleStacksBefore;
             _juggleStacksBefore = self.body.GetBuffCount(RoR2.DLC2Content.Buffs.KnockUpHitEnemiesJuggleCount);
 
             orig(self, damageInfo);
+
+            // damage can be dealt while other damage is being processed, restore the count for the outer call
+            _juggleStacksBefore = outerJuggleStacksBefore;
+        }
+
+        private float UseStacksBeforeDamageCalc(Func<RoR2.CharacterBody, float> orig, RoR2.CharacterBody victim)
+        {
+            var damageMult = orig(victim);
+            var buffCount = victim.GetBuffCount(RoR2.DLC2Content.Buffs.KnockUpHitEnemiesJuggleCount);
+
+            if (FinFixConfig.DelayJuggleStacks.Value == false || buffCount <= 0)
+                return damageMult;
+
+            // the bonus is linear, scale it down to the "before damage calc" count
+            return 1f + (damageMult - 1f) * _juggleStacksBefore / buffCount;
         }
 
         private void PreventExponentialDamageMult(On.RoR2.KnockbackFinUtil.orig_ModifyDamageInfo orig, ref RoR2.DamageInfo damageInfo, RoR2.CharacterBody attacker, RoR2.CharacterBody victim)
